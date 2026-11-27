@@ -7,19 +7,26 @@ import cv2
 
 # Configuración general de la página
 st.set_page_config(
-    page_title="Detector Inteligente de Componentes Electrónicos (ElectroCom-61)",
+    page_title="Sistema Inteligente de Inspección de PCB y Componentes",
     page_icon="🔌",
     layout="wide"
 )
 
-st.title("🔌 Sistema Inteligente de Detección e Inventario de Componentes Electrónicos")
+st.title("🔌 Sistema Inteligente de Detección e Inventario Electrónico")
 st.markdown(
-    "Carga **una o varias fotografías** de laboratorio para **localizar, clasificar y contabilizar** "
-    "automáticamente hasta **61 categorías** de componentes electrónicos, sensores y placas mediante **YOLOv8s**."
+    "Inspecciona **tarjetas PCB ensambladas (20 categorías industriales)** o **componentes electrónicos discretos de laboratorio (61 categorías)** "
+    "en una o varias fotografías mediante **YOLOv8s**."
 )
 
-# Catálogo oficial de las 61 clases del dataset ElectroCom-61
-CLASSES_61 = [
+# Catálogos oficiales por dominio
+CLASSES_BOARDS_20 = [
+    "Button", "Capacitor", "Clock", "Connector", "Diode", "EM",
+    "Electrolytic Capacitor", "Ferrite Bead", "IC", "Inductor",
+    "Jumper", "Led", "Oscillator", "Pads", "Pins", "Processor",
+    "Resistor", "Switch", "Test Point", "Transistor"
+]
+
+CLASSES_DISCRETE_61 = [
     "1-5-Volt-Battery", "3-3-Volt-Battery", "7-Segment-Display", "9-Volt-Battery",
     "Arduino-Mega", "Arduino-Nano", "Arduino-Uno", "BJT-Transistor",
     "Bluetooth-Module", "Breadboard", "Bridge-Rectifier", "Buck-Converter",
@@ -38,24 +45,23 @@ CLASSES_61 = [
     "Zener-Diode"
 ]
 
-# Detectar modelos disponibles en la carpeta local
+# Detectar modelos disponibles en el repositorio
 MODEL_OPTIONS = {}
+if os.path.exists("yolov8s_pcb_boards_20clases.pt"):
+    MODEL_OPTIONS["Placas PCB Ensambladas (20 Clases - Industrial)"] = "yolov8s_pcb_boards_20clases.pt"
 if os.path.exists("yolov8s_pcb_61clases.pt"):
-    MODEL_OPTIONS["YOLOv8s Completo (61 Clases - ElectroCom61)"] = "yolov8s_pcb_61clases.pt"
+    MODEL_OPTIONS["Componentes Sueltos / Laboratorio (61 Clases)"] = "yolov8s_pcb_61clases.pt"
 if os.path.exists("yolov8s_pcb_best.pt"):
-    MODEL_OPTIONS["YOLOv8s Básico (6 Familias Fundamentales)"] = "yolov8s_pcb_best.pt"
+    MODEL_OPTIONS["Componentes Básicos (6 Familias Fundamentales)"] = "yolov8s_pcb_best.pt"
 
 if not MODEL_OPTIONS:
-    st.error(
-        "❌ No se encontró ningún archivo de pesos (`.pt`) en la carpeta actual.\n\n"
-        "Asegúrate de colocar **`yolov8s_pcb_61clases.pt`** dentro de la carpeta `App_PCB_Detector`."
-    )
+    st.error("❌ No se encontró ningún archivo `.pt` en el directorio de la aplicación.")
     st.stop()
 
 # Barra lateral: selección de modelo y parámetros
-st.sidebar.header("🧠 Selección de Modelo")
+st.sidebar.header("🧠 Selección de Dominio / Modelo")
 selected_label = st.sidebar.selectbox(
-    "Arquitectura activa:",
+    "Modo de inspección:",
     options=list(MODEL_OPTIONS.keys()),
     index=0
 )
@@ -72,7 +78,7 @@ conf_threshold = st.sidebar.slider(
     "Umbral de Confianza (Confidence)",
     min_value=0.10,
     max_value=0.95,
-    value=0.40,
+    value=0.35,
     step=0.05,
     help="Descarta detecciones cuya probabilidad sea inferior a este límite."
 )
@@ -86,11 +92,11 @@ iou_threshold = st.sidebar.slider(
 )
 
 st.sidebar.markdown("---")
-st.sidebar.metric("Clases activas en el modelo", len(model.names))
+st.sidebar.metric("Categorías activas", len(model.names))
 
-with st.sidebar.expander("📋 Ver catálogo de 61 clases"):
-    st.caption("Categorías reconocidas por ElectroCom-61:")
-    st.markdown("\n".join([f"- `{name}`" for name in CLASSES_61]))
+active_catalog = CLASSES_BOARDS_20 if "boards" in selected_weights else CLASSES_DISCRETE_61
+with st.sidebar.expander(f"📋 Ver catálogo de {len(active_catalog)} clases"):
+    st.markdown("\n".join([f"- `{name}`" for name in active_catalog]))
 
 # Carga de múltiples imágenes por el usuario
 uploaded_files = st.file_uploader(
@@ -103,7 +109,6 @@ if uploaded_files:
     all_batch_records = []
     processed_items = []
 
-    # Procesar cada imagen subida
     with st.spinner(f"Analizando {len(uploaded_files)} imagen(es)..."):
         for file in uploaded_files:
             image = Image.open(file).convert("RGB")
@@ -112,10 +117,11 @@ if uploaded_files:
                 imgsz=800,
                 conf=conf_threshold,
                 iou=iou_threshold,
+                max_det=1200,
                 verbose=False
             )[0]
 
-            annotated_bgr = results.plot(line_width=2, font_size=0.55)
+            annotated_bgr = results.plot(line_width=2, font_size=0.45)
             annotated_rgb = cv2.cvtColor(annotated_bgr, cv2.COLOR_BGR2RGB)
 
             img_records = []
@@ -143,14 +149,14 @@ if uploaded_files:
                 "records": img_records
             })
 
-    # 1. RESUMEN CONSOLIDADO DE TODAS LAS IMÁGENES
+    # 1. RESUMEN CONSOLIDADO DEL LOTE
     st.markdown("---")
     st.subheader(f"📊 Inventario Consolidado ({len(uploaded_files)} imagen/es procesadas)")
 
     if len(all_batch_records) == 0:
         st.warning(
-            "No se detectaron componentes en las imágenes con el umbral de confianza actual. "
-            "Prueba reducir el deslizador de **Umbral de Confianza** en el panel izquierdo."
+            "No se detectaron componentes con el umbral actual. "
+            "Prueba reducir el **Umbral de Confianza** en la barra lateral."
         )
     else:
         df_total = pd.DataFrame(all_batch_records)
@@ -170,16 +176,16 @@ if uploaded_files:
             st.download_button(
                 label="⬇️ Descargar Inventario Consolidado (CSV)",
                 data=csv_data,
-                file_name="inventario_consolidado_pcb.csv",
+                file_name="inventario_pcb_consolidado.csv",
                 mime="text/csv",
                 use_container_width=True
             )
 
         with c2:
-            st.markdown("**Distribución de Componentes Detectados en el Lote:**")
+            st.markdown("**Distribución de Componentes Detectados:**")
             st.bar_chart(summary_total.set_index("Componente")["Cantidad Total"])
 
-    # 2. DESGLOSE VISUAL POR CADA IMAGEN
+    # 2. DESGLOSE VISUAL POR FOTOGRAFÍA
     st.markdown("---")
     st.subheader("🖼️ Resultados Detallados por Fotografía")
 
@@ -199,4 +205,4 @@ if uploaded_files:
             else:
                 st.info("Sin detecciones por encima del umbral configurado en esta fotografía.")
 else:
-    st.info("👆 Selecciona una o varias imágenes de prueba para iniciar la detección y el conteo automático.")
+    st.info("👆 Sube una o varias imágenes de placas PCB o componentes electrónicos para iniciar.")
